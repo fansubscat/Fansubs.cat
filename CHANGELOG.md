@@ -1,5 +1,9 @@
 # Registre de canvis
 
+## 2026-11-05 - Versió 5.7.8
+- **Principal:**
+	- Si no hi ha calendari d’advent per a l’any actual, no se’n mostra l’enllaç.
+
 ## 2026-10-21 - Versió 5.7.7
 - **Comunitat:**
 	- Actualització a phpBB 3.3.19.

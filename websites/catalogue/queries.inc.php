@@ -646,13 +646,6 @@ function query_version_ids_for_nadal($max_items) {
 	return query($final_query);
 }
 
-function query_current_advent_calendar() {
-	$final_query = "SELECT *
-			FROM advent_calendar ac
-			WHERE ac.year=".date('Y');
-	return query($final_query);
-}
-
 function query_home_recommended_items($user, $force_recommended_ids_list, $max_items) {
 	$max_items = intval($max_items);
 	if (count($force_recommended_ids_list)>0) {

@@ -181,6 +181,13 @@ function query_series_by_id($series_id) {
 	return query($final_query);
 }
 
+function query_current_advent_calendar() {
+	$final_query = "SELECT *
+			FROM advent_calendar ac
+			WHERE ac.year=".date('Y');
+	return query($final_query);
+}
+
 // INSERT
 
 function query_insert_to_user_series_list($user_id, $series_id) {
