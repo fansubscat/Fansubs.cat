@@ -102,7 +102,7 @@ class ucp_main
 					$sql = "SELECT t.* $sql_select
 						FROM $sql_from
 						WHERE t.topic_type = " . POST_GLOBAL . '
-							AND ' . $db->sql_in_set('t.forum_id', $forum_ary) . '
+							AND ' . $phpbb_content_visibility->get_forums_visibility_sql('topic', $forum_ary, 't.') . '
 						ORDER BY t.topic_last_post_time DESC, t.topic_last_post_id DESC';
 					$result = $db->sql_query($sql);
 
@@ -113,6 +113,20 @@ class ucp_main
 					}
 					$db->sql_freeresult($result);
 				}
+
+				/**
+				 * Modify UCP front topic data before it is processed.
+				 *
+				 * @event core.ucp_main_front_modify_topic_data
+				 * @var array topic_list Topic IDs displayed on the UCP front page
+				 * @var array rowset     Topic rows keyed by topic ID
+				 * @since 3.3.20-RC1
+				 */
+				$vars = array(
+					'topic_list',
+					'rowset',
+				);
+				extract($phpbb_dispatcher->trigger_event('core.ucp_main_front_modify_topic_data', compact($vars)));
 
 				$topic_forum_list = array();
 				foreach ($rowset as $t_id => $row)
@@ -780,6 +794,10 @@ class ucp_main
 
 		/* @var $pagination \phpbb\pagination */
 		$pagination = $phpbb_container->get('pagination');
+
+		/* @var $phpbb_content_visibility \phpbb\content_visibility */
+		$phpbb_content_visibility = $phpbb_container->get('content.visibility');
+
 		$table = ($mode == 'subscribed') ? TOPICS_WATCH_TABLE : BOOKMARKS_TABLE;
 		$start = $request->variable('start', 0);
 
@@ -796,7 +814,8 @@ class ucp_main
 
 			'WHERE'		=>	'i.topic_id = t.topic_id
 				AND i.user_id = ' . $user->data['user_id'] . '
-				AND ' . $db->sql_in_set('t.forum_id', $forbidden_forum_ary, true, true),
+				AND ' . $db->sql_in_set('t.forum_id', $forbidden_forum_ary, true, true) . '
+				AND ' . $phpbb_content_visibility->get_global_visibility_sql('topic', $forbidden_forum_ary, 't.'),
 		);
 
 		/**
@@ -842,7 +861,8 @@ class ucp_main
 
 				'WHERE'		=> 'tw.user_id = ' . $user->data['user_id'] . '
 					AND t.topic_id = tw.topic_id
-					AND ' . $db->sql_in_set('t.forum_id', $forbidden_forum_ary, true, true),
+					AND ' . $db->sql_in_set('t.forum_id', $forbidden_forum_ary, true, true) . '
+					AND ' . $phpbb_content_visibility->get_global_visibility_sql('topic', $forbidden_forum_ary, 't.'),
 
 				'ORDER_BY'	=> 't.topic_last_post_time DESC, t.topic_last_post_id DESC'
 			);
@@ -859,7 +879,8 @@ class ucp_main
 				),
 
 				'WHERE'		=> 'b.user_id = ' . $user->data['user_id'] . '
-					AND ' . $db->sql_in_set('f.forum_id', $forbidden_forum_ary, true, true),
+					AND ' . $db->sql_in_set('f.forum_id', $forbidden_forum_ary, true, true) . '
+					AND ' . $phpbb_content_visibility->get_global_visibility_sql('topic', $forbidden_forum_ary, 't.'),
 
 				'ORDER_BY'	=> 't.topic_last_post_time DESC, t.topic_last_post_id DESC'
 			);
@@ -902,14 +923,36 @@ class ucp_main
 		$sql = $db->sql_build_query('SELECT', $sql_array);
 		$result = $db->sql_query_limit($sql, $config['topics_per_page'], $start);
 
-		$topic_list = $topic_forum_list = $global_announce_list = $rowset = array();
+		$topic_list = $rowset = array();
 		while ($row = $db->sql_fetchrow($result))
 		{
 			$topic_id = (isset($row['b_topic_id'])) ? $row['b_topic_id'] : $row['topic_id'];
 
 			$topic_list[] = $topic_id;
 			$rowset[$topic_id] = $row;
+		}
+		$db->sql_freeresult($result);
 
+		/**
+		 * Modify subscribed/bookmarked topic data before it is processed.
+		 *
+		 * @event core.ucp_main_topiclist_modify_topic_data
+		 * @var string mode                 Topic-list mode ('subscribed' or 'bookmarks')
+		 * @var array  topic_list           Topic IDs displayed on the current page
+		 * @var array  rowset               Topic rows keyed by topic ID
+		 * @since 3.3.20-RC1
+		 */
+		$vars = array(
+			'mode',
+			'topic_list',
+			'rowset',
+		);
+		extract($phpbb_dispatcher->trigger_event('core.ucp_main_topiclist_modify_topic_data', compact($vars)));
+
+		$topic_forum_list = $global_announce_list = array();
+		foreach ($topic_list as $topic_id)
+		{
+			$row = $rowset[$topic_id];
 			$topic_forum_list[$row['forum_id']]['forum_mark_time'] = ($config['load_db_lastread']) ? $row['forum_mark_time'] : 0;
 			$topic_forum_list[$row['forum_id']]['topics'][] = $topic_id;
 
@@ -918,7 +961,6 @@ class ucp_main
 				$global_announce_list[] = $topic_id;
 			}
 		}
-		$db->sql_freeresult($result);
 
 		$topic_tracking_info = array();
 		if ($config['load_db_lastread'])

@@ -190,12 +190,14 @@ class mcp_warn
 	function mcp_warn_post_view($action)
 	{
 		global $phpEx, $phpbb_root_path, $config, $request;
-		global $template, $db, $user, $phpbb_dispatcher;
+		global $template, $db, $user, $phpbb_container, $phpbb_dispatcher;
 
 		$post_id = $request->variable('p', 0);
-		$forum_id = $request->variable('f', 0);
-		$notify = (isset($_REQUEST['notify_user'])) ? true : false;
+		$notify = $request->is_set_post('notify_user');
 		$warning = $request->variable('warning', '', true);
+
+		/** @var \phpbb\content_visibility $phpbb_content_visibility */
+		$phpbb_content_visibility = $phpbb_container->get('content.visibility');
 
 		$sql = 'SELECT u.*, p.*
 			FROM ' . POSTS_TABLE . ' p, ' . USERS_TABLE . " u
@@ -205,7 +207,7 @@ class mcp_warn
 		$user_row = $db->sql_fetchrow($result);
 		$db->sql_freeresult($result);
 
-		if (!$user_row)
+		if (!$user_row || !$phpbb_content_visibility->is_visible('post', $user_row['forum_id'], $user_row))
 		{
 			trigger_error('NO_POST');
 		}
@@ -344,6 +346,19 @@ class mcp_warn
 		$user_rank_data = phpbb_get_user_rank($user_row, $user_row['user_posts']);
 		$avatar_img = phpbb_get_user_avatar($user_row);
 
+		/**
+		* Modify user data before it is assigned to the template on the MCP warn-post page
+		*
+		* @event core.mcp_warn_post_modify_template_vars
+		* @var	array	user_row		The entire user row
+		* @var	array	user_rank_data	Array with rank title/img for this user
+		* @var	string	avatar_img		Rendered avatar HTML for this user
+		* @var	int		post_id			The post id for which the warning is being considered
+		* @since 3.3.20-RC1
+		*/
+		$vars = array('user_row', 'user_rank_data', 'avatar_img', 'post_id');
+		extract($phpbb_dispatcher->trigger_event('core.mcp_warn_post_modify_template_vars', compact($vars)));
+
 		$template->assign_vars(array(
 			'U_POST_ACTION'		=> $this->u_action,
 
@@ -374,7 +389,7 @@ class mcp_warn
 
 		$user_id = $request->variable('u', 0);
 		$username = $request->variable('username', '', true);
-		$notify = (isset($_REQUEST['notify_user'])) ? true : false;
+		$notify = $request->is_set_post('notify_user');
 		$warning = $request->variable('warning', '', true);
 
 		$sql_where = ($user_id) ? "user_id = $user_id" : "username_clean = '" . $db->sql_escape(utf8_clean_string($username)) . "'";
@@ -386,9 +401,14 @@ class mcp_warn
 		$user_row = $db->sql_fetchrow($result);
 		$db->sql_freeresult($result);
 
-		if (!$user_row || (int) $user_row['user_id'] === ANONYMOUS)
+		if (!$user_row)
 		{
 			trigger_error('NO_USER');
+		}
+
+		if ($user_row['user_type'] == USER_IGNORE)
+		{
+			trigger_error('CANNOT_WARN_ANONYMOUS');
 		}
 
 		// Prevent someone from warning themselves
@@ -492,6 +512,18 @@ class mcp_warn
 		}
 		$user_rank_data = phpbb_get_user_rank($user_row, $user_row['user_posts']);
 		$avatar_img = phpbb_get_user_avatar($user_row);
+
+		/**
+		* Modify user data before it is assigned to the template on the MCP warn-user page
+		*
+		* @event core.mcp_warn_user_modify_template_vars
+		* @var	array	user_row		The entire user row
+		* @var	array	user_rank_data	Array with rank title/img for this user
+		* @var	string	avatar_img		Rendered avatar HTML for this user
+		* @since 3.3.20-RC1
+		*/
+		$vars = array('user_row', 'user_rank_data', 'avatar_img');
+		extract($phpbb_dispatcher->trigger_event('core.mcp_warn_user_modify_template_vars', compact($vars)));
 
 		// OK, they didn't submit a warning so lets build the page for them to do so
 		$template->assign_vars(array(

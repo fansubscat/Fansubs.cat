@@ -428,6 +428,12 @@ class ucp_groups
 						trigger_error($user->lang['NOT_ALLOWED_MANAGE_GROUP'] . $return_page, E_USER_WARNING);
 					}
 
+					// Special groups and groups with admin permissions can only be managed from the ACP
+					if ($group_row['group_type'] == GROUP_SPECIAL || phpbb_filter_admin_group_ids([$group_id]))
+					{
+						trigger_error($user->lang['NOT_ALLOWED_MANAGE_GROUP_ACP'] . $return_page, E_USER_WARNING);
+					}
+
 					$group_name = $group_row['group_name'];
 					$group_type = $group_row['group_type'];
 
@@ -517,20 +523,46 @@ class ucp_groups
 						// Did we submit?
 						if ($update)
 						{
-							$group_name	= $request->variable('group_name', '', true);
 							$group_desc = $request->variable('group_desc', '', true);
+
+							$group_name	= $request->variable('group_name', '', true);
 							$group_type	= $request->variable('group_type', GROUP_FREE);
+							$group_rank = $request->variable('group_rank', 0);
+
+							// Groups cannot be changed to special groups
+							if ($group_type == GROUP_SPECIAL)
+							{
+								$error[] = $user->lang['GROUP_ERR_TYPE'];
+								$group_type = $group_row['group_type'];
+							}
 
 							$allow_desc_bbcode	= $request->variable('desc_parse_bbcode', false);
 							$allow_desc_urls	= $request->variable('desc_parse_urls', false);
 							$allow_desc_smilies	= $request->variable('desc_parse_smilies', false);
 
+							if ($group_rank != 0)
+							{
+								$sql = 'SELECT rank_id
+									FROM ' . RANKS_TABLE . '
+									WHERE rank_id = ' . (int) $group_rank . '
+										AND rank_special = 1';
+								$result = $db->sql_query($sql);
+								$rank_exists = (bool) $db->sql_fetchfield('rank_id');
+								$db->sql_freeresult($result);
+
+								if (!$rank_exists)
+								{
+									$group_rank = (int) $group_row['group_rank'];
+								}
+							}
+
 							$submit_ary = array(
 								'colour'		=> $request->variable('group_colour', ''),
-								'rank'			=> $request->variable('group_rank', 0),
-								'receive_pm'	=> isset($_REQUEST['group_receive_pm']) ? 1 : 0,
-								'message_limit'	=> $request->variable('group_message_limit', 0),
-								'max_recipients'=> $request->variable('group_max_recipients', 0),
+								'rank'			=> $group_rank,
+								// PM settings can only be changed in the ACP
+								'receive_pm'	=> $group_row['group_receive_pm'],
+								'message_limit'	=> $group_row['group_message_limit'],
+								'max_recipients'=> $group_row['group_max_recipients'],
 								'legend'	=> $group_row['group_legend'],
 								'teampage'	=> $group_row['group_teampage'],
 							);
@@ -716,9 +748,6 @@ class ucp_groups
 							'S_GROUP_MANAGE'	=> true,
 
 							'ERROR_MSG'				=> (count($error)) ? implode('<br />', $error) : '',
-							'GROUP_RECEIVE_PM'		=> (isset($group_row['group_receive_pm']) && $group_row['group_receive_pm']) ? ' checked="checked"' : '',
-							'GROUP_MESSAGE_LIMIT'	=> (isset($group_row['group_message_limit'])) ? $group_row['group_message_limit'] : 0,
-							'GROUP_MAX_RECIPIENTS'	=> (isset($group_row['group_max_recipients'])) ? $group_row['group_max_recipients'] : 0,
 
 							'GROUP_DESC'			=> $group_desc_data['text'],
 							'S_DESC_BBCODE_CHECKED'	=> $group_desc_data['allow_bbcode'],
@@ -1116,9 +1145,20 @@ class ucp_groups
 								AND ug.group_leader = 1
 							ORDER BY g.group_type DESC, g.group_name';
 						$result = $db->sql_query($sql);
+						$leader_groups = $db->sql_fetchrowset($result);
+						$db->sql_freeresult($result);
 
-						while ($value = $db->sql_fetchrow($result))
+						$admin_group_ids = phpbb_filter_admin_group_ids(array_column($leader_groups, 'group_id'));
+						$restricted_groups = false;
+
+						foreach ($leader_groups as $value)
 						{
+							if ($value['group_type'] == GROUP_SPECIAL || in_array((int) $value['group_id'], $admin_group_ids, true))
+							{
+								$restricted_groups = true;
+								continue;
+							}
+
 							$template->assign_block_vars('leader', array(
 								'GROUP_NAME'	=> $group_helper->get_name($value['group_name']),
 								'GROUP_DESC'	=> generate_text_for_display($value['group_desc'], $value['group_desc_uid'], $value['group_desc_bitfield'], $value['group_desc_options']),
@@ -1130,7 +1170,8 @@ class ucp_groups
 								'U_EDIT'	=> $this->u_action . "&amp;action=edit&amp;g={$value['group_id']}")
 							);
 						}
-						$db->sql_freeresult($result);
+
+						$template->assign_var('S_LEADER_GROUPS_RESTRICTED', $restricted_groups);
 
 					break;
 				}

@@ -949,6 +949,8 @@ if (!empty($topic_data['poll_start']))
 
 	if ($update && $s_can_vote)
 	{
+		// Only allow voting for options that exist in this poll
+		$voted_id = array_values(array_intersect($voted_id, array_keys($vote_counts)));
 
 		if (!count($voted_id) || count($voted_id) > $topic_data['poll_max_options'] || in_array(VOTE_CONVERTED, $cur_voted_id) || !check_form_key('posting'))
 		{
@@ -974,6 +976,43 @@ if (!empty($topic_data['poll_start']))
 
 			$message = $user->lang[$message] . '<br /><br />' . sprintf($user->lang['RETURN_TOPIC'], '<a href="' . $redirect_url . '">', '</a>');
 			trigger_error($message);
+		}
+
+		$db->sql_transaction('begin');
+
+		// Update last poll vote time first to lock the topic row for this transaction
+		$sql = 'UPDATE ' . TOPICS_TABLE . '
+			SET poll_last_vote = ' . time() . '
+			WHERE topic_id = ' . (int) $topic_id;
+		$db->sql_query($sql);
+
+		if ($user->data['is_registered'])
+		{
+			// Re-read the user's votes while holding the lock, a concurrent request might have voted in the meantime
+			$sql = 'SELECT poll_option_id
+				FROM ' . POLL_VOTES_TABLE . '
+				WHERE topic_id = ' . (int) $topic_id . '
+					AND vote_user_id = ' . (int) $user->data['user_id'];
+			$result = $db->sql_query($sql);
+
+			$cur_voted_id = [];
+			while ($row = $db->sql_fetchrow($result))
+			{
+				$cur_voted_id[] = (int) $row['poll_option_id'];
+			}
+			$db->sql_freeresult($result);
+
+			if (in_array(VOTE_CONVERTED, $cur_voted_id) || (count($cur_voted_id) && !($auth->acl_get('f_votechg', $forum_id) && $topic_data['poll_vote_change'])))
+			{
+				$db->sql_transaction('rollback');
+
+				$redirect_url = append_sid("{$phpbb_root_path}viewtopic.$phpEx", "t=$topic_id" . (($start == 0) ? '' : "&amp;start=$start"));
+				meta_refresh(5, $redirect_url);
+
+				$message = in_array(VOTE_CONVERTED, $cur_voted_id) ? 'VOTE_CONVERTED' : 'VOTE_ALREADY_CAST';
+				$message = $user->lang[$message] . '<br><br>' . sprintf($user->lang['RETURN_TOPIC'], '<a href="' . $redirect_url . '">', '</a>');
+				trigger_error($message);
+			}
 		}
 
 		foreach ($voted_id as $option)
@@ -1028,16 +1067,12 @@ if (!empty($topic_data['poll_start']))
 			}
 		}
 
+		$db->sql_transaction('commit');
+
 		if ($user->data['user_id'] == ANONYMOUS && !$user->data['is_bot'])
 		{
 			$user->set_cookie('poll_' . $topic_id, implode(',', $voted_id), time() + 31536000);
 		}
-
-		$sql = 'UPDATE ' . TOPICS_TABLE . '
-			SET poll_last_vote = ' . time() . "
-			WHERE topic_id = $topic_id";
-		//, topic_last_post_time = ' . time() . " -- for bumping topics with new votes, ignore for now
-		$db->sql_query($sql);
 
 		$redirect_url = append_sid("{$phpbb_root_path}viewtopic.$phpEx", "t=$topic_id" . (($start == 0) ? '' : "&amp;start=$start"));
 		$message = $user->lang['VOTE_SUBMITTED'] . '<br /><br />' . sprintf($user->lang['RETURN_TOPIC'], '<a href="' . $redirect_url . '">', '</a>');
@@ -1848,6 +1883,8 @@ for ($i = 0, $end = count($post_list); $i < $end; ++$i)
 	}
 
 	// Deleting information
+	$effective_topic_delete_reason = '';
+
 	if ($row['post_visibility'] == ITEM_DELETED && $row['post_delete_user'])
 	{
 		// Get usernames for all following posts if not already stored
@@ -1887,10 +1924,16 @@ for ($i = 0, $end = count($post_list); $i < $end; ++$i)
 		{
 			$display_username = get_username_string('full', $row['post_delete_user'], $user_cache[$row['post_delete_user']]['username'], $user_cache[$row['post_delete_user']]['user_colour']);
 		}
+		// Only apply topic delete reason to the topic posts which are deleted together with the topic
+		$post_deleted_with_topic = ($topic_data['topic_visibility'] == ITEM_DELETED)
+			&& $row['post_delete_time'] == $topic_data['topic_delete_time']
+			&& $row['post_delete_user'] == $topic_data['topic_delete_user'];
 
-		if ($row['post_delete_reason'])
+		$effective_topic_delete_reason = ($post_deleted_with_topic) ? $topic_data['topic_delete_reason'] : '';
+
+		if ($row['post_delete_reason'] || $effective_topic_delete_reason)
 		{
-			$l_deleted_message = $user->lang('POST_DELETED_BY_REASON', $display_postername, $display_username, $user->format_date($row['post_delete_time'], false, true), $row['post_delete_reason']);
+			$l_deleted_message = $user->lang('POST_DELETED_BY_REASON', $display_postername, $display_username, $user->format_date($row['post_delete_time'], false, true), $row['post_delete_reason'] ?: $effective_topic_delete_reason);
 		}
 		else
 		{
@@ -2060,7 +2103,7 @@ for ($i = 0, $end = count($post_list); $i < $end; ++$i)
 		'EDITED_MESSAGE'	=> $l_edited_by,
 		'EDIT_REASON'		=> $row['post_edit_reason'],
 		'DELETED_MESSAGE'	=> $l_deleted_by,
-		'DELETE_REASON'		=> $row['post_delete_reason'],
+		'DELETE_REASON'		=> $row['post_delete_reason'] ?: $effective_topic_delete_reason,
 		'BUMPED_MESSAGE'	=> $l_bumped_by,
 
 		'MINI_POST_IMG'			=> ($post_unread) ? $user->img('icon_post_target_unread', 'UNREAD_POST') : $user->img('icon_post_target', 'POST'),
@@ -2271,7 +2314,30 @@ for ($i = 0, $end = count($post_list); $i < $end; ++$i)
 unset($rowset, $user_cache);
 
 // Update topic view and if necessary attachment view counters ... but only for humans and if this is the first 'page view'
-if (isset($user->data['session_page']) && !$user->data['is_bot'] && (strpos($user->data['session_page'], '&t=' . $topic_id) === false || isset($user->data['session_created'])))
+$update_view_counters = isset($user->data['session_page']) && !$user->data['is_bot'] && (strpos($user->data['session_page'], '&t=' . $topic_id) === false || isset($user->data['session_created']));
+
+/**
+* Modify whether the topic view counter and attachment download
+* counters are updated for this page view
+*
+* @event core.viewtopic_modify_view_counter_update
+* @var	bool	update_view_counters	Whether to increase the topic view count and the attachment download counts
+* @var	array	update_count			IDs of the attachments whose download count will be increased
+* @var	int		forum_id				Forum ID
+* @var	int		topic_id				Topic ID
+* @var	array	topic_data				Array with topic data
+* @since 3.3.20-RC1
+*/
+$vars = array(
+	'update_view_counters',
+	'update_count',
+	'forum_id',
+	'topic_id',
+	'topic_data',
+);
+extract($phpbb_dispatcher->trigger_event('core.viewtopic_modify_view_counter_update', compact($vars)));
+
+if ($update_view_counters)
 {
 	$sql = 'UPDATE ' . TOPICS_TABLE . '
 		SET topic_views = topic_views + 1, topic_last_view_time = ' . time() . "

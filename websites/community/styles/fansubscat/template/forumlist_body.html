@@ -61,6 +61,7 @@
 							<a href="{forumrow.U_VIEWFORUM}" class="forumtitle" data-id="{forumrow.FORUM_ID}">{forumrow.FORUM_NAME}</a>
 							<!-- IF forumrow.FORUM_DESC --><div class="forum-description">{forumrow.FORUM_DESC}</div><!-- ENDIF -->
 							{$EXTRA_DESC}
+							{% EVENT forumlist_body_forum_desc_after %}
 							<!-- IF forumrow.MODERATORS -->
 								<div class="forum-moderators"><strong>{forumrow.L_MODERATOR_STR}{L_COLON}</strong> {forumrow.MODERATORS}</div>
 							<!-- ENDIF -->

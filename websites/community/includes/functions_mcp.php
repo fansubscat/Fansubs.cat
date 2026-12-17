@@ -115,10 +115,18 @@ function phpbb_extra_url($additional_parameters = [])
 
 /**
 * Get simple topic data
+*
+* Only topics in forums the user can read and topics visible to the user are returned.
+*
+* @param	array		$topic_ids		Topic ids to get the data for
+* @param	mixed		$acl_list		Permission or list of permissions of which the user needs at least one
+* @param	bool		$read_tracking	Whether to include read tracking information
+*
+* @return	array	Topic data, indexed by topic id
 */
 function phpbb_get_topic_data($topic_ids, $acl_list = false, $read_tracking = false)
 {
-	global $auth, $db, $config, $user;
+	global $auth, $db, $config, $phpbb_container, $user;
 	static $rowset = array();
 
 	$topics = array();
@@ -139,6 +147,9 @@ function phpbb_get_topic_data($topic_ids, $acl_list = false, $read_tracking = fa
 	{
 		$cache_topic_ids = array();
 	}
+
+	/** @var \phpbb\content_visibility $phpbb_content_visibility */
+	$phpbb_content_visibility = $phpbb_container->get('content.visibility');
 
 	if (count($topic_ids))
 	{
@@ -181,6 +192,11 @@ function phpbb_get_topic_data($topic_ids, $acl_list = false, $read_tracking = fa
 		{
 			$rowset[$row['topic_id']] = $row;
 
+			if (!$auth->acl_get('f_read', $row['forum_id']) || !$phpbb_content_visibility->is_visible('topic', $row['forum_id'], $row))
+			{
+				continue;
+			}
+
 			if ($acl_list && !$auth->acl_gets($acl_list, $row['forum_id']))
 			{
 				continue;
@@ -193,9 +209,16 @@ function phpbb_get_topic_data($topic_ids, $acl_list = false, $read_tracking = fa
 
 	foreach ($cache_topic_ids as $id)
 	{
-		if (!$acl_list || $auth->acl_gets($acl_list, $rowset[$id]['forum_id']))
+		$row = $rowset[$id];
+
+		if (!$auth->acl_get('f_read', $row['forum_id']) || !$phpbb_content_visibility->is_visible('topic', $row['forum_id'], $row))
 		{
-			$topics[$id] = $rowset[$id];
+			continue;
+		}
+
+		if (!$acl_list || $auth->acl_gets($acl_list, $row['forum_id']))
+		{
+			$topics[$id] = $row;
 		}
 	}
 
@@ -204,12 +227,20 @@ function phpbb_get_topic_data($topic_ids, $acl_list = false, $read_tracking = fa
 
 /**
 * Get simple post data
+*
+* Only posts in forums the user can read and posts visible to the user are returned.
+*
+* @param	array		$post_ids		Post ids to get the data for
+* @param	mixed		$acl_list		Permission or list of permissions of which the user needs at least one
+* @param	bool		$read_tracking	Whether to include read tracking information
+*
+* @return	array	Post data, indexed by post id
 */
 function phpbb_get_post_data($post_ids, $acl_list = false, $read_tracking = false)
 {
 	global $db, $auth, $config, $user, $phpbb_dispatcher, $phpbb_container;
 
-	$rowset = array();
+	$rowset = $orphaned_post_ids = array();
 
 	if (!count($post_ids))
 	{
@@ -220,12 +251,15 @@ function phpbb_get_post_data($post_ids, $acl_list = false, $read_tracking = fals
 		'SELECT'	=> 'p.*, u.*, t.*, f.*',
 
 		'FROM'		=> array(
-			USERS_TABLE		=> 'u',
 			POSTS_TABLE		=> 'p',
 			TOPICS_TABLE	=> 't',
 		),
 
 		'LEFT_JOIN'	=> array(
+			array(
+				'FROM'	=> array(USERS_TABLE => 'u'),
+				'ON'	=> 'u.user_id = p.poster_id'
+			),
 			array(
 				'FROM'	=> array(FORUMS_TABLE => 'f'),
 				'ON'	=> 'f.forum_id = t.forum_id'
@@ -233,7 +267,6 @@ function phpbb_get_post_data($post_ids, $acl_list = false, $read_tracking = fals
 		),
 
 		'WHERE'		=> $db->sql_in_set('p.post_id', $post_ids) . '
-			AND u.user_id = p.poster_id
 			AND t.topic_id = p.topic_id',
 	);
 
@@ -265,15 +298,41 @@ function phpbb_get_post_data($post_ids, $acl_list = false, $read_tracking = fals
 			continue;
 		}
 
-		if (!$phpbb_content_visibility->is_visible('post', $row['forum_id'], $row))
+		if (!$auth->acl_get('f_read', $row['forum_id']) || !$phpbb_content_visibility->is_visible('post', $row['forum_id'], $row))
 		{
 			// Moderators without the permission to approve post should at least not see them. ;)
 			continue;
 		}
 
 		$rowset[$row['post_id']] = $row;
+
+		if (empty($row['user_id']))
+		{
+			$orphaned_post_ids[] = (int) $row['post_id'];
+		}
 	}
 	$db->sql_freeresult($result);
+
+	// Poster no longer exists in the users table, treat these posts as guest posts
+	if (count($orphaned_post_ids))
+	{
+		$sql = 'SELECT *
+			FROM ' . USERS_TABLE . '
+			WHERE user_id = ' . ANONYMOUS;
+		$result = $db->sql_query($sql);
+		$anonymous_data = $db->sql_fetchrow($result);
+		$db->sql_freeresult($result);
+
+		foreach ($orphaned_post_ids as $post_id)
+		{
+			if ($anonymous_data)
+			{
+				$rowset[$post_id] = array_merge($rowset[$post_id], $anonymous_data);
+			}
+
+			$rowset[$post_id]['user_id'] = $rowset[$post_id]['poster_id'] = ANONYMOUS;
+		}
+	}
 
 	/**
 	* This event allows you to modify post data displayed in the MCP
@@ -400,7 +459,7 @@ function phpbb_get_pm_data($pm_ids)
 */
 function phpbb_mcp_sorting($mode, &$sort_days_val, &$sort_key_val, &$sort_dir_val, &$sort_by_sql_ary, &$sort_order_sql, &$total_val, $forum_id = 0, $topic_id = 0, $where_sql = 'WHERE')
 {
-	global $db, $user, $auth, $template, $request, $phpbb_dispatcher;
+	global $db, $user, $auth, $template, $request, $phpbb_container, $phpbb_dispatcher;
 
 	$sort_days_val = $request->variable('st', 0);
 	$min_time = ($sort_days_val) ? time() - ($sort_days_val * 86400) : 0;
@@ -522,10 +581,16 @@ function phpbb_mcp_sorting($mode, &$sort_days_val, &$sort_key_val, &$sort_dir_va
 			}
 			else
 			{
+				/** @var \phpbb\content_visibility $content_visibility */
+				$content_visibility = $phpbb_container->get('content.visibility');
+
+				$report_forum_list = $forum_id ? [(int) $forum_id] : array_values(array_intersect(get_forum_list('f_read'), get_forum_list('m_report')));
+
 				$sql = 'SELECT COUNT(r.report_id) AS total
 					FROM ' . REPORTS_TABLE . ' r, ' . POSTS_TABLE . " p
 					$where_sql r.pm_id = 0
 						AND p.post_id = r.post_id
+						AND " . $content_visibility->get_forums_visibility_sql('post', $report_forum_list, 'p.') . "
 						$limit_time_sql";
 			}
 			break;
@@ -690,9 +755,11 @@ function phpbb_mcp_sorting($mode, &$sort_days_val, &$sort_key_val, &$sort_dir_va
 /**
 * Validate ids
 *
+* Only ids in forums the user can read and ids visible to the user are kept.
+*
 * @param	array	&$ids			The relevant ids to check
-* @param	string	$table			The table to find the ids in
-* @param	string	$sql_id			The ids relevant column name
+* @param	string	$table			The table to find the ids in, either posts or topics table
+* @param	string	$sql_id			The ids relevant column name, either post_id or topic_id
 * @param	array	$acl_list		A list of permissions the user need to have
 * @param	mixed	$single_forum	Limit to one forum id (int) or the first forum found (true)
 *
@@ -702,14 +769,35 @@ function phpbb_mcp_sorting($mode, &$sort_days_val, &$sort_key_val, &$sort_dir_va
 */
 function phpbb_check_ids(&$ids, $table, $sql_id, $acl_list = false, $single_forum = false)
 {
-	global $db, $auth;
+	global $phpbb_container, $db, $auth;
 
 	if (!is_array($ids) || empty($ids))
 	{
 		return false;
 	}
 
-	$sql = "SELECT $sql_id, forum_id FROM $table
+	/** @var \phpbb\content_visibility $phpbb_content_visibility */
+	$phpbb_content_visibility = $phpbb_container->get('content.visibility');
+
+	// Get additional columns to check
+	if ($sql_id == 'post_id' && $table == POSTS_TABLE)
+	{
+		$visibility_columns = 'poster_id, post_visibility';
+		$visibility_mode = 'post';
+	}
+	else if ($sql_id == 'topic_id' && $table == TOPICS_TABLE)
+	{
+		$visibility_columns = 'topic_poster, topic_visibility';
+		$visibility_mode = 'topic';
+	}
+	else
+	{
+		// Unsupported combination of table and sql_id
+		return false;
+	}
+
+	$sql = "SELECT $sql_id, forum_id, {$visibility_columns}
+		FROM $table
 		WHERE " . $db->sql_in_set($sql_id, $ids);
 	$result = $db->sql_query($sql);
 
@@ -724,6 +812,11 @@ function phpbb_check_ids(&$ids, $table, $sql_id, $acl_list = false, $single_foru
 		}
 
 		if ($acl_list && !$row['forum_id'] && !$auth->acl_getf_global($acl_list))
+		{
+			continue;
+		}
+
+		if (($row['forum_id'] && !$auth->acl_get('f_read', $row['forum_id'])) || !$phpbb_content_visibility->is_visible($visibility_mode, $row['forum_id'], $row))
 		{
 			continue;
 		}
@@ -769,4 +862,39 @@ function phpbb_check_ids(&$ids, $table, $sql_id, $acl_list = false, $single_foru
 	// If forum id is false and ids populated we may have only global announcements selected (returning 0 because of (int) $forum_id)
 
 	return ($single_forum === false) ? true : (int) $forum_id;
+}
+
+/**
+* Filter post ids to the ones that belong to a topic
+*
+* Permissions and visibility are not checked, use phpbb_check_ids() for that.
+*
+* @param	array	$post_ids	Post ids to filter
+* @param	int		$topic_id	Topic id the posts must belong to
+*
+* @return	array	Post ids of the topic, in the order they were passed in
+*/
+function phpbb_filter_topic_post_ids(array $post_ids, int $topic_id): array
+{
+	global $db;
+
+	if (empty($post_ids))
+	{
+		return [];
+	}
+
+	$sql = 'SELECT post_id
+		FROM ' . POSTS_TABLE . '
+		WHERE topic_id = ' . (int) $topic_id . '
+			AND ' . $db->sql_in_set('post_id', $post_ids);
+	$result = $db->sql_query($sql);
+
+	$topic_post_ids = [];
+	while ($row = $db->sql_fetchrow($result))
+	{
+		$topic_post_ids[] = (int) $row['post_id'];
+	}
+	$db->sql_freeresult($result);
+
+	return array_values(array_intersect($post_ids, $topic_post_ids));
 }

@@ -426,7 +426,7 @@ class mcp_queue
 				{
 					$forum_info = phpbb_get_forum_data(array($forum_id), $m_perm);
 
-					if (!count($forum_info))
+					if (!count($forum_info) || !$auth->acl_get('f_read', $forum_id))
 					{
 						trigger_error('NOT_MODERATOR');
 					}
@@ -498,12 +498,22 @@ class mcp_queue
 
 					if (count($post_ids))
 					{
-						$sql = 'SELECT t.topic_id, t.topic_title, t.forum_id, p.post_id, p.post_subject, p.post_username, p.poster_id, p.post_time, p.post_attachment, u.username, u.username_clean, u.user_colour
-							FROM ' . POSTS_TABLE . ' p, ' . TOPICS_TABLE . ' t, ' . USERS_TABLE . ' u
-							WHERE ' . $db->sql_in_set('p.post_id', $post_ids) . '
-								AND t.topic_id = p.topic_id
-								AND u.user_id = p.poster_id
-							ORDER BY ' . $sort_order_sql;
+						$sql = $db->sql_build_query('SELECT', array(
+							'SELECT'	=> 't.topic_id, t.topic_title, t.forum_id, p.post_id, p.post_subject, p.post_username, p.poster_id, p.post_time, p.post_attachment, u.username, u.username_clean, u.user_colour',
+							'FROM'		=> array(
+								POSTS_TABLE		=> 'p',
+								TOPICS_TABLE	=> 't',
+							),
+							'LEFT_JOIN'	=> array(
+								array(
+									'FROM'	=> array(USERS_TABLE => 'u'),
+									'ON'	=> 'u.user_id = p.poster_id',
+								),
+							),
+							'WHERE'		=> $db->sql_in_set('p.post_id', $post_ids) . '
+								AND t.topic_id = p.topic_id',
+							'ORDER_BY'	=> $sort_order_sql,
+						));
 
 						/**
 						* Alter sql query to get information on all posts in queue
@@ -609,6 +619,12 @@ class mcp_queue
 
 				foreach ($rowset as $row)
 				{
+					// Poster no longer exists in the users table, display post as guest post
+					if (!$is_topics && empty($row['username']))
+					{
+						$row['poster_id'] = ANONYMOUS;
+					}
+
 					if (empty($row['post_username']))
 					{
 						$row['post_username'] = $row['username'] ?: $user->lang['GUEST'];
@@ -886,6 +902,7 @@ class mcp_queue
 					'visible'			=> true,
 				));
 			}
+			$redirect = str_replace('&', '&amp;', redirect($redirect, true));
 			$message .= '<br /><br />' . $user->lang('RETURN_PAGE', '<a href="' . $redirect . '">', '</a>');
 
 			// If approving one post, also give links back to post...
@@ -1096,6 +1113,7 @@ class mcp_queue
 					'visible'			=> true,
 				));
 			}
+			$redirect = str_replace('&', '&amp;', redirect($redirect, true));
 			$message .= '<br /><br />' . $user->lang('RETURN_PAGE', '<a href="' . $redirect . '">', '</a>');
 
 			// If approving one topic, also give links back to topic...
@@ -1161,14 +1179,6 @@ class mcp_queue
 		$reason_id = $request->variable('reason_id', 0);
 		$additional_msg = '';
 
-		$s_hidden_fields = build_hidden_fields(array(
-			'i'				=> $id,
-			'mode'			=> $mode,
-			'post_id_list'	=> $post_id_list,
-			'action'		=> 'disapprove',
-			'redirect'		=> $redirect,
-		));
-
 		$notify_poster = $request->is_set('notify_poster');
 		$disapprove_reason = '';
 
@@ -1186,8 +1196,7 @@ class mcp_queue
 				$additional_msg = $user->lang['NO_REASON_DISAPPROVAL'];
 
 				$request->overwrite('confirm', null, \phpbb\request\request_interface::POST);
-				$request->overwrite('confirm_key', null, \phpbb\request\request_interface::POST);
-				$request->overwrite('confirm_key', null, \phpbb\request\request_interface::REQUEST);
+				$request->overwrite('confirm_token', null, \phpbb\request\request_interface::POST);
 			}
 			else
 			{
@@ -1204,6 +1213,19 @@ class mcp_queue
 
 		$post_info = phpbb_get_post_data($post_id_list, 'm_approve');
 
+		// Ensure only posts waiting for approval are in the post list
+		$post_info = array_filter($post_info, function($post_data)
+		{
+			return $post_data['post_visibility'] == ITEM_UNAPPROVED || $post_data['post_visibility'] == ITEM_REAPPROVE;
+		});
+
+		if (empty($post_info))
+		{
+			trigger_error('NO_POST_SELECTED');
+		}
+
+		$post_id_list = array_keys($post_info);
+
 		$is_disapproving = false;
 		foreach ($post_info as $post_id => $post_data)
 		{
@@ -1215,6 +1237,14 @@ class mcp_queue
 			$is_disapproving = true;
 		}
 
+		$s_hidden_fields = build_hidden_fields(array(
+			'i'				=> $id,
+			'mode'			=> $mode,
+			'post_id_list'	=> $post_id_list,
+			'action'		=> 'disapprove',
+			'redirect'		=> $redirect,
+		));
+
 		if (confirm_box(true))
 		{
 			$disapprove_log_topics = $disapprove_log_posts = array();
@@ -1223,11 +1253,6 @@ class mcp_queue
 			// Build a list of posts to be disapproved and get the related topics real replies count
 			foreach ($post_info as $post_id => $post_data)
 			{
-				if ($mode === 'unapproved_topics' && $post_data['post_visibility'] == ITEM_APPROVED)
-				{
-					continue;
-				}
-
 				$post_disapprove_list[$post_id] = $post_data['topic_id'];
 				if (!isset($topic_posts_unapproved[$post_data['topic_id']]))
 				{
@@ -1489,6 +1514,7 @@ class mcp_queue
 					'visible'			=> false,
 				));
 			}
+			$redirect = str_replace('&', '&amp;', redirect($redirect, true));
 			$message .= '<br /><br />' . $user->lang('RETURN_PAGE', '<a href="' . $redirect . '">', '</a>');
 			trigger_error($message);
 		}
