@@ -1,0 +1,42 @@
+{
+    "name": "ecyaz/pmemaildefault",
+    "type": "phpbb-extension",
+    "description": "Sets email notifications for incoming private messages on or off by default, for new and existing users, from an ACP toggle.",
+    "homepage": "https://github.com/ECYaz/phpBB-Ext",
+    "version": "1.0.4",
+    "license": "GPL-2.0-only",
+    "keywords": [
+        "phpbb",
+        "extension",
+        "notifications",
+        "private-messages",
+        "email"
+    ],
+    "authors": [
+        {
+            "name": "ECYaz",
+            "homepage": "https://github.com/ECYaz",
+            "role": "Developer"
+        }
+    ],
+    "require": {
+        "php": ">=7.1.3",
+        "phpbb/phpbb": ">=3.3.0,<4.0.0@dev",
+        "composer/installers": "~1.0"
+    },
+    "require-dev": {
+        "phpbb/epv": "dev-master"
+    },
+    "extra": {
+        "display-name": "PM Email Default",
+        "soft-require": {
+            "phpbb/phpbb": ">=3.3.0,<4.0.0@dev"
+        },
+        "version-check": {
+            "host": "www.phpbb.com",
+            "directory": "/customise/db/extension/pm_email_default",
+            "filename": "version_check",
+            "ssl": true
+        }
+    }
+}

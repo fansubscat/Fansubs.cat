@@ -1,5 +1,9 @@
 # Registre de canvis
 
+## 2026-12-18 - Versió 5.7.10
+- **Comunitat:**
+	- Els missatges privats envien una notificació per correu electrònic per defecte.
+
 ## 2026-12-17 - Versió 5.7.9
 - **Comunitat:**
 	- Actualització a phpBB 3.3.20 i MediaEmbed 2.1.1.
